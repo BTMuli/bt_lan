@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/BTMuli/bt_lan/internal/discovery"
+	"github.com/BTMuli/bt_lan/internal/publisher"
 )
 
 func main() {
@@ -30,6 +31,12 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, in io.Reader, out, diagnostics io.Writer) error {
+	return runWithSetup(ctx, args, in, out, diagnostics, publisher.Ensure)
+}
+
+type setupPublisher func(context.Context, publisher.Config, bool, func(string)) error
+
+func runWithSetup(ctx context.Context, args []string, in io.Reader, out, diagnostics io.Writer, setup setupPublisher) error {
 	if len(args) == 0 {
 		return errors.New("usage: bt_lan serve|discover [options]")
 	}
@@ -42,12 +49,13 @@ func run(ctx context.Context, args []string, in io.Reader, out, diagnostics io.W
 		host, _ := os.Hostname()
 		name := fs.String("name", host, "friendly name shown on the LAN")
 		bind := fs.String("listen", "0.0.0.0", "local IPv4 interface")
-		dir := fs.String("directory", "", "existing absolute local SMB share directory")
-		share := fs.String("share", "", "existing SMB share name")
-		mode := fs.String("mode", "ro", "advertised capability: ro or rw")
+		dir := fs.String("directory", "", "absolute local directory to share")
+		share := fs.String("share", "", "system SMB share name")
+		mode := fs.String("mode", "ro", "SMB share access: ro or rw")
 		deviceID := fs.String("device-id", stableID(host), "32-character hexadecimal device ID")
 		shareID := fs.String("share-id", "", "32-character hexadecimal share ID")
 		parentStdin := fs.Bool("parent-stdin", false, "stop when the parent closes stdin")
+		configure := fs.Bool("configure", false, "request administrator authorization if system SMB sharing needs setup")
 		execute = func() error {
 			if !filepath.IsAbs(*dir) {
 				return errors.New("serve requires an absolute --directory")
@@ -71,6 +79,25 @@ func run(ctx context.Context, args []string, in io.Reader, out, diagnostics io.W
 			if err != nil || (!discovery.IsLAN(ip) && ip != netip.IPv4Unspecified()) {
 				return errors.New("listen requires a LAN IPv4 address or 0.0.0.0")
 			}
+			if *parentStdin {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				defer cancel()
+				go func() {
+					_, _ = io.Copy(io.Discard, in)
+					cancel()
+				}()
+			}
+			encoder := json.NewEncoder(out)
+			err = setup(ctx, publisher.Config{Directory: *dir, ShareName: *share, Mode: *mode, Port: *port}, *configure, func(stage string) {
+				_ = encoder.Encode(map[string]any{"event": "status", "stage": stage})
+			})
+			if err != nil {
+				return err
+			}
+			if ctx.Err() != nil {
+				return nil
+			}
 			socket, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(ip, uint16(*port))))
 			if err != nil {
 				return err
@@ -79,16 +106,6 @@ func run(ctx context.Context, args []string, in io.Reader, out, diagnostics io.W
 			if err := json.NewEncoder(out).Encode(map[string]any{"event": "ready", "port": *port}); err != nil {
 				_ = socket.Close()
 				return err
-			}
-			if *parentStdin {
-				// 由应用托管时，父进程退出会关闭管道，服务也随即停止发布。
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithCancel(ctx)
-				defer cancel()
-				go func() {
-					_, _ = io.Copy(io.Discard, in)
-					cancel()
-				}()
 			}
 			return discovery.Serve(ctx, socket, d)
 		}
