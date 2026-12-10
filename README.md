@@ -2,9 +2,9 @@
 
 Bangumi Today 的局域网目录共享组件。在应用内选择发送端或接收端，让另一台设备的共享目录也能用于条目绑定、浏览、播放和下载。
 
-> 当前处于设计阶段，尚无可运行版本。下文描述预期功能。
+> 已有独立 Go 发现服务和命令行客户端。应用内入口、SMB 自动配置和远程下载联调尚未实现。
 
-## 应用内入口
+## 预期的应用内入口
 
 - **发送端（服务端）**：选择要发布的本地目录，开启或停止共享，并设置共享目录的读写权限。只发布用户选中的目录。
 - **接收端（终端）**：查找同一局域网内的发送端，连接后浏览获授权的共享目录。自动发现失败时，可考虑提供手动输入地址的入口。发现设备不等于获得访问权限。
@@ -21,6 +21,22 @@ Bangumi Today 的局域网目录共享组件。在应用内选择发送端或接
 - `bt_lan` 负责局域网发现、连接授权、共享目录标识与访问；Bangumi Today 提供入口并把远程目录接入现有的下载与播放流程。
 - **优先验证：系统 SMB / 网络盘 + 接收端 `bt_download`。** 先验证 Windows 和 macOS 互当发送端：Windows 接收端使用映射网络驱动器，macOS 接收端使用 Finder 挂载后的路径，两种方向都验证保存、校验、断线或重启后的续传及播放，再确定如何接入应用内的共享配置与目录选择。应用内发现可参考 [LocalSend 的发现协议](https://github.com/localsend/protocol)，文件访问可参考 [Windows 网络文件共享](https://support.microsoft.com/en-us/windows/experience/connectivity-networking/file-sharing-over-a-network-in-windows)；底层方案尚未定型。
 - **可选扩展：发送端代下载。** 如果后续需要接收端关机后任务仍继续，可参考 [qBittorrent WebUI API](https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-%28qBittorrent-5.0%29)，让接收端提交任务，发送端执行并回报进度。这与接收端直接写远程目录是两种模式。
+
+## Go 服务试用
+
+开发环境需要 Go 1.23 或更新版本；运行已构建的可执行文件不需要安装 Go。命令入口位于 cmd/bt_lan，发现协议、socket 适配和网络测试位于 internal/discovery。源码用 gofmt 格式化，仓库统一 UTF-8 和 LF。
+
+````text
+go test ./...
+go build ./cmd/bt_lan
+bt_lan serve --directory <已设为 SMB 共享的绝对目录> --share <SMB 共享名>
+bt_lan discover
+bt_lan discover --host 192.168.1.10
+````
+
+Windows 上从当前目录运行时使用 ./bt_lan.exe。请先在系统中创建并授权 SMB 共享。serve 在前台运行，停止进程即停止发布；它不会启用 SMB、改变目录权限或读取目录内的文件内容。--mode 默认 ro；rw 只是展示发送端声明的能力，真正的读写权限仍由 SMB 决定。发现消息使用 UDP 45839，只包含设备名、共享名、标识和模式，不包含本地目录路径或凭据。discover 在 stdout 输出 JSON 数组；发现结果不是身份验证，也不会自动挂载共享。
+
+接收端直接下载到 SMB 时，进度、速度、校验和报错仍由接收端的 bt_download 提供，bt_lan 不根据远程文件大小估算下载进度。
 
 ## 首版验收
 
