@@ -2,7 +2,7 @@
 
 Bangumi Today 的局域网目录共享组件。在应用内选择发送端或接收端，让另一台设备的共享目录也能用于条目绑定、浏览、播放和下载。
 
-> 已有独立 Go 服务、应用内发布/发现入口，以及 Windows/macOS 的 SMB 检测与系统授权配置。远程位置持久化和跨设备下载联调尚未完成。
+> 支持应用配对和 SMB 两种共享方式。发送端选择共享方式，接收端进入应用内文件浏览或系统网络盘。应用协议的远程条目绑定持久化、在线播放入口和下载引擎直接写入尚未接入。
 
 ## 预期的应用内入口
 
@@ -24,34 +24,50 @@ Bangumi Today 的局域网目录共享组件。在应用内选择发送端或接
 
 ## Go 服务试用
 
-开发环境需要 Go 1.23 或更新版本；运行已构建的可执行文件不需要安装 Go。命令入口位于 cmd/bt_lan，发现协议、socket 适配和网络测试位于 internal/discovery。源码用 gofmt 格式化，仓库统一 UTF-8 和 LF。
+开发环境需要 Go 1.25 或更新版本；运行已构建的可执行文件不需要安装 Go。命令入口位于 cmd/bt_lan，发现协议位于 internal/discovery，应用协议位于 internal/fileshare，系统共享配置位于 internal/publisher。源码用 gofmt 格式化，仓库统一 UTF-8 和 LF。
 
 ````text
 go test ./...
 go build ./cmd/bt_lan
-bt_lan serve --configure --directory <本地目录的绝对路径> --share <SMB 共享名>
+bt_lan serve --configure --transport app --directory <本地目录的绝对路径> --share <共享名称>
+bt_lan serve --configure --transport smb --directory <本地目录的绝对路径> --share <SMB 共享名>
 bt_lan discover
 bt_lan discover --host 192.168.1.10
 ````
 
-Windows 上从当前目录运行时使用 ./bt_lan.exe。`serve` 先检查系统共享、共享名与目录的一致性、读写配置、防火墙和 TCP 445 监听；只有复核通过才绑定发现端口并输出 `ready`。加上 `--configure` 后，缺失的系统配置会触发 Windows UAC 或 macOS 管理员授权；未加该参数时只检查，未就绪则退出。取消授权或配置失败不会开始发布。
+Windows 上从当前目录运行时使用 ./bt_lan.exe。默认 `--transport app`，应用文件服务监听 TCP 45840（可用 `--api-port` 指定），发现服务使用 UDP 45839。应用模式不创建系统账户或 SMB 共享，只按需配置自己的入站规则。`--transport smb` 才检测系统共享、权限、防火墙和 TCP 445。两种模式均在服务就绪后才输出 `ready`。`--configure` 允许缺失配置触发系统管理员授权；取消或失败不发布。
+
+### 应用配对与文件访问
+
+- 每次发布生成独立 TLS 证书和 6 位配对码；配对码 10 分钟有效，停止后重新发布刷新。已建立连接持续至断开或停止发布。
+- 使用 p256 PAKE，绑定接收端设备身份、发送端设备与共享标识以及 TLS 证书指纹，并进行双方 HMAC 密钥确认。配对成功后签发独立会话令牌；每个来源每分钟最多 5 次配对尝试，待确认握手及活动连接分别上限 32 和 64。
+- 发现协议为 `bt_lan/2`，公告包含 `transport`、`apiPort` 和证书 `fingerprint`，不包含配对码、密钥或令牌。客户端必须完成配对来验证身份，公告本身不构成认证。
+- `connect` 从 stdin 首行读取 `{"code":"123456","clientId":"32 位小写十六进制设备 ID"}`；发送端地址、API 端口、设备/共享 ID、证书指纹经命令参数传入。远程令牌留在 helper 内存，stdout 只返回随机回环网关 URL。关闭 stdin 会停止网关并撤销远程会话。
+- `/files` 列目录，`/file` 支持 GET/HEAD/Range 和 PUT 新文件。使用 `os.Root` 限制在发布目录内，禁止越界；目录列表跳过符号链接，只读共享拒绝上传，可写上传也不覆盖已有文件。目录超过 2000 项明确报错，避免无界响应。
+- 应用内提供目录导航、下载到本机和可写共享的文件上传。应用协议不是本地文件系统路径，现有下载引擎的直接保存目标继续使用 SMB 网络盘；应用 URL 不冒充本地目录。
+
+### 自动发现
+
+留空 IP 时枚举活动、支持广播的局域网 IPv4 网卡，绑定每个网卡地址并向各自子网广播，不依赖全局广播的默认路由。多个出口并行使用同一发现窗口，一个网卡失败不丢弃其他网卡结果。自动发现限当前子网；跨网段请填写发送端 IP 直接查找。
+
+### SMB 模式
 
 - Windows：启用 SMB2/3 与 Server 服务，为当前 Windows 账户建立只读（默认）或 Change（`--mode rw`）共享权限；保留其他账户和 NTFS 权限，遇到同名不同目录的共享直接报错。专属防火墙规则允许 TCP 445 和发现服务 UDP 45839，仅用于专用/域网络和 IPv4 私网、链路本地地址，支持有路由的跨子网访问。公共网络需用户先在系统设置中确认其为受信任的专用网络。
 - macOS：通过系统 `sharing` 创建或修正 SMB 共享，关闭该共享的访客访问，按 `--mode` 设置 SMB 只读开关，启用系统 SMB 服务，并在应用防火墙启用时放行 smbd 与 bt_lan。不修改目录的所有者或递归文件权限，不关闭系统防火墙。若防火墙选择“阻止所有入站连接”，需先在系统设置中处理。
 - macOS 当前账户未启用 Windows 文件共享时，引导到“系统设置 → 通用 → 共享 → 文件共享 → 选项”，由系统验证账户密码后再重新发布；应用不接收或保存密码。Windows 接收端同样用发送端的系统账户及密码登录，不能以 Windows Hello PIN 代替账户密码。
 
-停止进程只停止发现发布，已配置的系统共享和防火墙规则会保留；修改失败时已经完成的系统配置也可能保留，复核失败仍会拒绝发布，可修正后重试。发现消息使用 UDP 45839，只包含设备名、共享名、标识和模式，不包含本地目录路径或凭据。`discover` 在 stdout 输出 JSON 数组；发现结果不是身份验证，也不会自动挂载共享。
+停止 SMB 发布不删除已配置的系统共享或防火墙规则；修改失败时已经完成的系统配置也可能保留，复核失败仍拒绝发布，可修正后重试。发现公告不包含本地目录路径或系统凭据。`discover` 在 stdout 输出 JSON 数组，不自动挂载系统共享。
 
-启动过程的 stdout 为 JSON 行：`{"event":"status","stage":"checking|authorizing|verifying|accountRequired"}` 表示检查、授权、复核或账户待启用；`{"event":"ready","port":45839}` 是唯一成功发布信号。失败详情写到 stderr，进程非零退出。
+启动过程的 stdout 为 JSON 行：`{"event":"status","stage":"checking|authorizing|verifying|accountRequired"}` 表示检查、授权、复核或账户待启用；成功信号包含 `event:ready`、`port:45839`、`transport`、`pairingCode` 和 `account`，SMB 的配对码为空，应用模式的系统账户为空。失败详情写到 stderr，进程非零退出。
 
 应用托管时使用 `serve --parent-stdin`，父进程关闭 stdin 管道后停止发布，避免应用退出后残留发现服务。命令行手动运行时不传该参数。
 
 ## 应用内使用与打包
 
-- 在 Bangumi Today「应用设置 → 局域网共享」选择发送端、选择本地目录并填写共享名后开始发布。应用使用 `serve --configure --parent-stdin`，只在收到 `ready` 后显示正在发布；检查和授权阶段通过操作按钮的加载指示及提示展示。设备 ID 随应用配置持久保存；发布配置会记住，但重启应用不会自动开始发布。
-- 接收端可以留空地址自动发现，或输入发送端的局域网 IPv4 地址。打开操作交给 Explorer / Finder 完成 SMB 登录，也可以复制共享地址。
+- 在设置页选择发送端和共享方式，发布前填入目录与共享名称。只在收到 `ready` 后显示正在发布，发布期间不能切换角色和共享方式；停止后可切换。首次使用默认应用配对，已有配置保留原来的方式。发布配置会记住，重启不会自动发布。
+- 接收端可留空地址搜索当前网段，或填写发送端 IP；应用模式输入发送端显示的配对码后进入文件浏览器，SMB 模式由 Explorer / Finder 完成系统登录。
 - 目前目录绑定、下载和播放仍使用系统目录路径。系统完成登录、映射网络驱动器或挂载后，在现有目录选择器中选择对应目录。尚未完成按设备 ID、共享 ID、相对路径保存与恢复远程绑定的流程，也未完成跨设备下载、断线续传及播放验收。
-- Windows CMake 和 macOS Xcode 构建会自动构建并嵌入 Go 服务，需要 Go 1.23+。也可以用 `BT_LAN_EXECUTABLE` 指定预先构建的目标平台程序：Windows x64 放到 `bt_lan/bt_lan.exe`；macOS arm64 放到 `Contents/Helpers/bt_lan` 并随应用签名。运行安装包不需要 Go。
+- Windows CMake 和 macOS Xcode 构建会自动构建并嵌入 Go 服务，需要 Go 1.25+。也可通过 `BT_LAN_EXECUTABLE` 指定预构建程序：Windows x64 放到 `bt_lan/bt_lan.exe`；macOS arm64 放到 `Contents/Helpers/bt_lan` 并随应用签名。运行安装包不需要 Go。
 
 接收端直接下载到 SMB 时，进度、速度、校验和报错仍由接收端的 bt_download 提供，bt_lan 不根据远程文件大小估算下载进度。
 

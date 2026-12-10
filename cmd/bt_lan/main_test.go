@@ -39,7 +39,7 @@ func TestServeStopsWhenParentClosesStdin(t *testing.T) {
 	defer cancel()
 	var out readyWriter
 	out.ready = func() { _ = shutdown.Close() }
-	err = runWithSetup(ctx, []string{"serve", "--listen", "127.0.0.1", "--port", port, "--directory", t.TempDir(), "--share", "Anime", "--parent-stdin"}, input, &out, &out,
+	err = runWithSetup(ctx, []string{"serve", "--transport", "smb", "--listen", "127.0.0.1", "--port", port, "--directory", t.TempDir(), "--share", "Anime", "--parent-stdin"}, input, &out, &out,
 		func(context.Context, publisher.Config, bool, func(string)) error { return nil })
 	if err != nil || !bytes.Contains(out.Bytes(), []byte("ready")) || ctx.Err() != nil {
 		t.Fatalf("expected prompt shutdown: output=%s err=%v context=%v", out.String(), err, ctx.Err())

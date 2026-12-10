@@ -15,6 +15,55 @@ import (
 
 const macFirewall = "/usr/libexec/ApplicationFirewall/socketfilterfw"
 
+func (m manager) appFirewallMac(ctx context.Context, cfg Config) (bool, error) {
+	data, err := m.run(ctx, macFirewall, "--getglobalstate")
+	if err != nil {
+		return false, err
+	}
+	match := regexp.MustCompile(`(?i)State\s*=\s*([012])`).FindSubmatch(data)
+	if len(match) != 2 {
+		return false, errors.New("无法识别 macOS 防火墙状态")
+	}
+	if string(match[1]) == "0" {
+		return true, nil
+	}
+	data, err = m.run(ctx, macFirewall, "--getblockall")
+	if err != nil {
+		return false, err
+	}
+	if !strings.Contains(strings.ToLower(string(data)), "disabled") {
+		return false, errors.New("macOS 防火墙阻止所有入站连接，请先在系统设置中处理")
+	}
+	data, err = m.run(ctx, macFirewall, "--getappblocked", cfg.Executable)
+	value := strings.ToLower(string(data))
+	return err == nil && (strings.Contains(value, "not blocked") || strings.Contains(value, "allowed")), nil
+}
+func (m manager) appMac(ctx context.Context, cfg Config, configure bool, progress func(string)) error {
+	ready, err := m.appFirewallMac(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	if !ready {
+		if !configure {
+			return errors.New("应用共享尚未获得入站访问授权")
+		}
+		progress("authorizing")
+		script := "set -eu\nkill -0 " + strconv.Itoa(cfg.ParentPID) + "\n" + macFirewall + " --add " + shellQuote(cfg.Executable) + "\n" + macFirewall + " --unblockapp " + shellQuote(cfg.Executable)
+		if _, err := m.run(ctx, "/usr/bin/osascript", "-e", "do shell script "+appleQuote(script)+" with administrator privileges"); err != nil {
+			return err
+		}
+	}
+	progress("verifying")
+	ready, err = m.appFirewallMac(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	if !ready {
+		return errors.New("应用共享的防火墙配置未生效")
+	}
+	return nil
+}
+
 type macShare struct {
 	Path     string `json:"path"`
 	Name     string `json:"smb_name"`

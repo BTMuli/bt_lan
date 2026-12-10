@@ -26,6 +26,8 @@ type Config struct {
 	Executable string `json:"executable"`
 	Account    string `json:"account,omitempty"`
 	ParentPID  int    `json:"parentPID"`
+	Transport  string `json:"transport"`
+	APIPort    int    `json:"apiPort"`
 }
 
 type runner func(context.Context, string, ...string) ([]byte, error)
@@ -81,7 +83,13 @@ func Ensure(ctx context.Context, cfg Config, configure bool, progress func(strin
 }
 
 func validate(cfg Config) error {
-	d := discovery.Advertisement{DeviceID: strings.Repeat("a", 32), DeviceName: "host", ShareID: strings.Repeat("b", 32), ShareName: cfg.ShareName, Mode: cfg.Mode}
+	if cfg.Transport != "smb" && cfg.Transport != "app" {
+		return errors.New("无效的共享方式")
+	}
+	if cfg.Transport == "app" && (cfg.APIPort < 1 || cfg.APIPort > 65535) {
+		return errors.New("无效的应用共享端口")
+	}
+	d := discovery.Advertisement{DeviceID: strings.Repeat("a", 32), DeviceName: "host", ShareID: strings.Repeat("b", 32), ShareName: cfg.ShareName, Mode: cfg.Mode, Transport: "smb"}
 	if !d.Valid() || !filepath.IsAbs(cfg.Directory) || cfg.Port < 1 || cfg.Port > 65535 {
 		return errors.New("无效的共享目录、共享名、读写模式或发现端口")
 	}
@@ -104,6 +112,9 @@ func (m manager) ensure(ctx context.Context, cfg Config, configure bool, progres
 	case "windows":
 		return m.windows(ctx, cfg, configure, progress)
 	case "darwin":
+		if cfg.Transport == "app" {
+			return m.appMac(ctx, cfg, configure, progress)
+		}
 		return m.mac(ctx, cfg, configure, progress)
 	default:
 		return errors.New("当前平台不支持系统 SMB 共享配置")

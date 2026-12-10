@@ -12,7 +12,7 @@ import (
 )
 
 func sample() Advertisement {
-	return Advertisement{strings.Repeat("a", 32), "客厅电脑", strings.Repeat("b", 32), "番剧目录", "ro"}
+	return Advertisement{DeviceID: strings.Repeat("a", 32), DeviceName: "客厅电脑", ShareID: strings.Repeat("b", 32), ShareName: "番剧目录", Mode: "ro", Transport: "smb"}
 }
 
 func TestLoopbackDiscovery(t *testing.T) {
