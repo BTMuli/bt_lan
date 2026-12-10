@@ -139,9 +139,22 @@ func Discover(ctx context.Context, dest netip.AddrPort) ([]Peer, error) {
 	if dest.Port() == 0 || (!IsLAN(addr) && addr != netip.AddrFrom4([4]byte{255, 255, 255, 255})) {
 		return nil, errors.New("expected a LAN IPv4 address and nonzero port")
 	}
-	deadline, ok := ctx.Deadline()
-	if !ok {
+	if _, ok := ctx.Deadline(); !ok {
 		return nil, errors.New("discovery requires a deadline")
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	targets := []scanTarget{{remote: dest}}
+	if addr == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
+		var err error
+		targets, err = systemBroadcastTargets(dest.Port())
+		if err != nil {
+			return nil, err
+		}
+		if len(targets) == 0 {
+			return nil, errors.New("没有可用于自动发现的局域网 IPv4 网卡，请连接网络或填写发送端 IP 直接查找")
+		}
 	}
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
@@ -154,22 +167,75 @@ func Discover(ctx context.Context, dest netip.AddrPort) ([]Peer, error) {
 		return nil, err
 	}
 	packet := append(msg, bytes.Repeat([]byte{' '}, packetSize-len(msg))...)
-	socket, err := net.ListenUDP("udp4", &net.UDPAddr{})
+	return collectDiscoveries(ctx, targets, func(ctx context.Context, target scanTarget) ([]Peer, error) {
+		return discoverAt(ctx, target, packet, request)
+	})
+}
+
+// 并发使用同一发现窗口，合并重复公告；一个出口失败不会丢弃其他出口的结果。
+func collectDiscoveries(ctx context.Context, targets []scanTarget, scan func(context.Context, scanTarget) ([]Peer, error)) ([]Peer, error) {
+	type result struct {
+		peers []Peer
+		err   error
+	}
+	results := make(chan result, len(targets))
+	for _, target := range targets {
+		go func(target scanTarget) { peers, err := scan(ctx, target); results <- result{peers, err} }(target)
+	}
+	peers := make(map[Peer]struct{})
+	var failures []error
+	for range targets {
+		r := <-results
+		if r.err != nil {
+			failures = append(failures, r.err)
+			continue
+		}
+		for _, peer := range r.peers {
+			if len(peers) < maxPeers {
+				peers[peer] = struct{}{}
+			}
+		}
+	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return nil, ctx.Err()
+	}
+	if len(failures) == len(targets) {
+		return nil, fmt.Errorf("发现请求无法发送或接收，请检查网络连接、局域网权限、VPN 和路由；跨网段请填写发送端 IP：%w", errors.Join(failures...))
+	}
+	resultPeers := make([]Peer, 0, len(peers))
+	for peer := range peers {
+		resultPeers = append(resultPeers, peer)
+	}
+	slices.SortFunc(resultPeers, func(a, b Peer) int {
+		return cmp.Or(cmp.Compare(a.DeviceName, b.DeviceName), a.Address.Compare(b.Address),
+			cmp.Compare(a.ShareName, b.ShareName), cmp.Compare(a.DeviceID, b.DeviceID),
+			cmp.Compare(a.ShareID, b.ShareID), cmp.Compare(a.Mode, b.Mode))
+	})
+	return resultPeers, nil
+}
+
+func discoverAt(ctx context.Context, target scanTarget, packet []byte, request string) ([]Peer, error) {
+	local := &net.UDPAddr{}
+	if target.local.IsValid() {
+		local.IP = net.IP(target.local.AsSlice())
+	}
+	socket, err := net.ListenUDP("udp4", local)
 	if err != nil {
 		return nil, err
 	}
 	defer socket.Close()
 	stop := context.AfterFunc(ctx, func() { _ = socket.Close() })
 	defer stop()
-	if !IsLAN(addr) {
+	if target.broadcast {
 		if err := allowBroadcast(socket); err != nil {
 			return nil, err
 		}
 	}
+	deadline, _ := ctx.Deadline()
 	if err := socket.SetDeadline(deadline); err != nil {
 		return nil, err
 	}
-	if _, err := socket.WriteToUDPAddrPort(packet, dest); err != nil {
+	if _, err := socket.WriteToUDPAddrPort(packet, target.remote); err != nil {
 		return nil, fmt.Errorf("send discovery request: %w", err)
 	}
 	peers := make(map[Peer]struct{})
@@ -192,8 +258,8 @@ func Discover(ctx context.Context, dest netip.AddrPort) ([]Peer, error) {
 			}
 			return nil, fmt.Errorf("receive discovery reply: %w", err)
 		}
-		if !IsLAN(from.Addr()) || from.Port() != dest.Port() ||
-			(IsLAN(addr) && addr != from.Addr()) {
+		if !IsLAN(from.Addr()) || from.Port() != target.remote.Port() ||
+			(!target.broadcast && target.remote.Addr() != from.Addr()) {
 			continue
 		}
 		reply, ok := decodePacket(buf[:n])
@@ -205,11 +271,5 @@ func Discover(ctx context.Context, dest netip.AddrPort) ([]Peer, error) {
 	for value := range peers {
 		result = append(result, value)
 	}
-	slices.SortFunc(result, func(a, b Peer) int {
-		return cmp.Or(cmp.Compare(a.DeviceName, b.DeviceName),
-			a.Address.Compare(b.Address), cmp.Compare(a.ShareName, b.ShareName),
-			cmp.Compare(a.DeviceID, b.DeviceID), cmp.Compare(a.ShareID, b.ShareID),
-			cmp.Compare(a.Mode, b.Mode))
-	})
 	return result, nil
 }
