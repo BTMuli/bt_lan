@@ -23,13 +23,13 @@ import (
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	if err := run(ctx, os.Args[1:], os.Stdout, os.Stderr); err != nil {
+	if err := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, args []string, out, diagnostics io.Writer) error {
+func run(ctx context.Context, args []string, in io.Reader, out, diagnostics io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("usage: bt_lan serve|discover [options]")
 	}
@@ -47,6 +47,7 @@ func run(ctx context.Context, args []string, out, diagnostics io.Writer) error {
 		mode := fs.String("mode", "ro", "advertised capability: ro or rw")
 		deviceID := fs.String("device-id", stableID(host), "32-character hexadecimal device ID")
 		shareID := fs.String("share-id", "", "32-character hexadecimal share ID")
+		parentStdin := fs.Bool("parent-stdin", false, "stop when the parent closes stdin")
 		execute = func() error {
 			if !filepath.IsAbs(*dir) {
 				return errors.New("serve requires an absolute --directory")
@@ -78,6 +79,16 @@ func run(ctx context.Context, args []string, out, diagnostics io.Writer) error {
 			if err := json.NewEncoder(out).Encode(map[string]any{"event": "ready", "port": *port}); err != nil {
 				_ = socket.Close()
 				return err
+			}
+			if *parentStdin {
+				// 由应用托管时，父进程退出会关闭管道，服务也随即停止发布。
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				defer cancel()
+				go func() {
+					_, _ = io.Copy(io.Discard, in)
+					cancel()
+				}()
 			}
 			return discovery.Serve(ctx, socket, d)
 		}
