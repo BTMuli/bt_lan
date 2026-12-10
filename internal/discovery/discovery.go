@@ -27,11 +27,12 @@ const (
 
 // Advertisement 仅包含可公开给同一局域网的共享信息，不携带路径或凭据。
 type Advertisement struct {
-	DeviceID   string `json:"deviceId"`
-	DeviceName string `json:"deviceName"`
-	ShareID    string `json:"shareId"`
-	ShareName  string `json:"shareName"`
-	Mode       string `json:"mode"`
+	SupportsInvitation bool   `json:"supportsInvitation,omitempty"`
+	DeviceID           string `json:"deviceId"`
+	DeviceName         string `json:"deviceName"`
+	ShareID            string `json:"shareId"`
+	ShareName          string `json:"shareName"`
+	Mode               string `json:"mode"`
 }
 
 // Peer 是待用户确认的发现结果；地址取自 UDP 来源，不能作为认证依据。
@@ -50,10 +51,14 @@ type envelope struct {
 // Valid 检查发布信息的长度、名称、ID 和读写提示。
 func (a Advertisement) Valid() bool {
 	return validID(a.DeviceID) && validName(a.DeviceName) &&
-		validID(a.ShareID) && validName(a.ShareName) &&
-		a.ShareName != "." && a.ShareName != ".." &&
-		!strings.ContainsAny(a.ShareName, "\\/:*?\"<>|") &&
+		validID(a.ShareID) && ValidShareName(a.ShareName) &&
 		(a.Mode == "ro" || a.Mode == "rw")
+}
+
+// ValidShareName checks the single SMB share segment used on both endpoints.
+func ValidShareName(name string) bool {
+	return validName(name) && name != "." && name != ".." &&
+		!strings.ContainsAny(name, "\\/:*?\"<>|")
 }
 
 func validID(s string) bool {

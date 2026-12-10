@@ -117,7 +117,7 @@ func TestWindowsSetupSucceedsOnlyAfterRecheckAndListening(t *testing.T) {
 
 func TestMacReadyNoAuthorizationAndMissingAccountNeverSucceeds(t *testing.T) {
 	accountReady := true
-	cfg := Config{Directory: "/Users/me/Anime", ShareName: "Anime", Mode: "ro", Executable: "/Applications/Bangumi Today/bt_lan"}
+	cfg := Config{Account: "anime_share", Directory: "/Users/me/Anime", ShareName: "Anime", Mode: "ro", Executable: "/Applications/Bangumi Today/bt_lan"}
 	m := manager{platform: "darwin", probe: func(context.Context) error { return nil }, run: func(ctx context.Context, file string, args ...string) ([]byte, error) {
 		switch file {
 		case "/usr/sbin/sharing":
@@ -125,6 +125,9 @@ func TestMacReadyNoAuthorizationAndMissingAccountNeverSucceeds(t *testing.T) {
 		case macFirewall:
 			return []byte("Firewall is disabled. (State = 0)"), nil
 		case "/usr/bin/dscl":
+			if len(args) != 4 || args[2] != "/Users/anime_share" {
+				t.Fatalf("checked wrong SMB account: %v", args)
+			}
 			if accountReady {
 				return []byte("AuthenticationAuthority: ;ShadowHash;HASHLIST:<SALTED-SHA512-PBKDF2,SMB-NT>"), nil
 			}
@@ -138,6 +141,11 @@ func TestMacReadyNoAuthorizationAndMissingAccountNeverSucceeds(t *testing.T) {
 	}}
 	if err := m.ensure(context.Background(), cfg, true, nil); err != nil {
 		t.Fatal(err)
+	}
+	invalid := cfg
+	invalid.Account = "../other"
+	if err := m.ensure(context.Background(), invalid, true, nil); err == nil {
+		t.Fatal("invalid account short name was accepted")
 	}
 	accountReady = false
 	if err := m.ensure(context.Background(), cfg, true, nil); err == nil || !strings.Contains(err.Error(), "账户") {
@@ -270,5 +278,33 @@ func TestWindowsPowerShellSyntax(t *testing.T) {
 	parse := "$tokens=$null; $errors=$null; $null=[Management.Automation.Language.Parser]::ParseInput('" + quoted + "',[ref]$tokens,[ref]$errors); if($errors.Count){$errors | Out-String | Write-Error; exit 1}"
 	if data, err := exec.Command(powershellPath(), "-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShell(parse)).CombinedOutput(); err != nil {
 		t.Fatalf("PowerShell parse failed: %s %v", data, err)
+	}
+}
+
+func TestWindowsInviteScriptSyntax(t *testing.T) {
+	if _, err := exec.LookPath("powershell.exe"); err != nil {
+		t.Skip("Windows PowerShell unavailable")
+	}
+	// Parse the privileged script; never execute account or ACL operations.
+	quoted := strings.ReplaceAll(windowsInviteScript, "'", "''")
+	parse := "$tokens=$null; $errors=$null; $null=[Management.Automation.Language.Parser]::ParseInput('" + quoted + "',[ref]$tokens,[ref]$errors); if($errors.Count){$errors | Out-String | Write-Error; exit 1}"
+	if data, err := exec.Command(powershellPath(), "-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShell(parse)).CombinedOutput(); err != nil {
+		t.Fatalf("PowerShell parse failed: %s %v", data, err)
+	}
+}
+
+func TestWindowsInviteEmbeddedRightsHelperCompiles(t *testing.T) {
+	if _, err := exec.LookPath("powershell.exe"); err != nil {
+		t.Skip("Windows PowerShell unavailable")
+	}
+	begin := strings.Index(windowsInviteScript, "using System;")
+	end := strings.Index(windowsInviteScript, "\n\"@")
+	if begin < 0 || end < begin {
+		t.Fatal("missing embedded local rights helper")
+	}
+	source := strings.ReplaceAll(windowsInviteScript[begin:end], "'", "''")
+	command := "Add-Type -ErrorAction Stop -TypeDefinition '" + source + "'"
+	if out, err := exec.Command(powershellPath(), "-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShell(command)).CombinedOutput(); err != nil {
+		t.Fatalf("rights helper did not compile: %s %v", out, err)
 	}
 }

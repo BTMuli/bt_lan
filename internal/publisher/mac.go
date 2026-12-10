@@ -129,6 +129,9 @@ func macConfigureScript(cfg Config, state macState) string {
 }
 
 func (m manager) mac(ctx context.Context, cfg Config, configure bool, progress func(string)) error {
+	if cfg.Account != "" && !regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$`).MatchString(cfg.Account) {
+		return errors.New("请填写已存在的 macOS SMB 账户短名称")
+	}
 	state, err := m.inspectMac(ctx, cfg)
 	if err != nil {
 		return err
@@ -160,17 +163,21 @@ func (m manager) mac(ctx context.Context, cfg Config, configure bool, progress f
 		return err
 	}
 	// SMB 的 Windows 账户兼容开关可能需要用户在系统窗口中单独验证密码。
-	account, err := user.Current()
-	if err != nil {
-		return err
+	name := cfg.Account
+	if name == "" {
+		account, err := user.Current()
+		if err != nil {
+			return err
+		}
+		name = account.Username
 	}
-	data, err := m.run(ctx, "/usr/bin/dscl", ".", "-read", "/Users/"+account.Username, "AuthenticationAuthority")
+	data, err := m.run(ctx, "/usr/bin/dscl", ".", "-read", "/Users/"+name, "AuthenticationAuthority")
 	if err != nil || !regexp.MustCompile(`\bSMB-NT\b`).Match(data) {
 		progress("accountRequired")
 		if configure {
 			_, _ = m.run(ctx, "/usr/bin/open", "x-apple.systempreferences:com.apple.Sharing-Settings.extension?FileSharing")
 		}
-		return errors.New("请在系统设置 → 通用 → 共享 → 文件共享 → 选项中启用当前账户的 Windows 文件共享，并在系统窗口验证账户密码后重新发布")
+		return errors.New("请在系统设置 → 通用 → 共享 → 文件共享 → 选项中启用所选账户的 Windows 文件共享，并在系统窗口验证账户密码后重新发布")
 	}
 	return nil
 }

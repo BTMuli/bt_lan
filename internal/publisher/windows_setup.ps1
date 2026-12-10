@@ -9,6 +9,9 @@ try {
         @{ Name='BangumiToday-LAN-SMB'; Protocol=6; Port='445'; Program='System' },
         @{ Name='BangumiToday-LAN-Discovery'; Protocol=17; Port=[string]$request.port; Program=$request.executable }
     )
+    if ($request.invite) {
+        $rules += @{ Name='BangumiToday-LAN-Authorize'; Protocol=6; Port='45840'; Program=$request.executable }
+    }
     function Get-Share {
         $shares = @(Get-SmbShare | Where-Object { $_.Name -eq $request.shareName })
         if ($shares.Count -gt 1) { throw 'Multiple SMB shares use this name.' }
@@ -33,6 +36,16 @@ try {
         }
         return $allowed.Count -eq 1 -and $allowed[0].AccessRight -eq 'Read'
     }
+    function Get-ManagedWrites($share) {
+        if (-not $share -or $request.mode -ne 'ro') { return }
+        foreach ($entry in Get-SmbShareAccess -InputObject $share) {
+            if ($entry.AccessControlType -ne 'Allow' -or $entry.AccessRight -notin @('Change','Full')) { continue }
+            $parts = $entry.AccountName.Split('\',2)
+            if ($parts.Count -ne 2 -or $parts[0] -ine $env:COMPUTERNAME -or $parts[1] -notmatch '^BTLan-[0-9a-f]{14}$') { continue }
+            $user = Get-LocalUser -Name $parts[1] -ErrorAction SilentlyContinue
+            if ($user -and $user.Description -eq 'Bangumi Today SMB only (90 days)') { $entry }
+        }
+    }
     function Test-Firewall {
         $policy = New-Object -ComObject HNetCfg.FwPolicy2
         foreach ($expected in $rules) {
@@ -53,7 +66,7 @@ try {
         $server = Get-SmbServerConfiguration
         $running = (Get-Service LanmanServer).Status -eq 'Running'
         $profiles = @(Get-NetConnectionProfile | Where-Object { $_.NetworkCategory -in @('Private','DomainAuthenticated') })
-        return @{ account=$request.account; ready=($profiles.Count -gt 0 -and $running -and $server.EnableSMB2Protocol -and (Test-Access $share) -and (Test-Firewall)) }
+        return @{ account=$request.account; ready=($profiles.Count -gt 0 -and $running -and $server.EnableSMB2Protocol -and (Test-Access $share) -and -not @(Get-ManagedWrites $share).Count -and (Test-Firewall)) }
     }
     if ($request.configure) {
         $null = Get-Process -Id $request.parentPID -ErrorAction Stop
@@ -78,6 +91,12 @@ try {
             $existing = @(Get-SmbShareAccess -InputObject $share | Where-Object { $_.AccountName -ieq $request.account -and $_.AccessControlType -eq 'Allow' })
             if ($existing.Count) { Revoke-SmbShareAccess -InputObject $share -AccountName $request.account -Force | Out-Null }
             Grant-SmbShareAccess -InputObject $share -AccountName $request.account -AccessRight $right -Force | Out-Null
+        }
+        # A later read-only publish must also downgrade previously invited
+        # accounts. An upgrade never silently grants them write access.
+        foreach ($entry in Get-ManagedWrites $share) {
+            Revoke-SmbShareAccess -InputObject $share -AccountName $entry.AccountName -Force | Out-Null
+            Grant-SmbShareAccess -InputObject $share -AccountName $entry.AccountName -AccessRight Read -Force | Out-Null
         }
         if (-not (Test-Firewall)) {
             foreach ($rule in $rules) {

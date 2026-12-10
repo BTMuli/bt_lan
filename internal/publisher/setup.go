@@ -19,6 +19,7 @@ import (
 )
 
 type Config struct {
+	Invite     bool   `json:"invite,omitempty"`
 	Directory  string `json:"directory"`
 	ShareName  string `json:"shareName"`
 	Mode       string `json:"mode"`
