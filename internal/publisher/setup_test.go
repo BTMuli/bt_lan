@@ -164,18 +164,6 @@ func TestMacCancelledSetupCannotPublish(t *testing.T) {
 	}
 }
 
-func TestApplicationModeNeverRequiresMacSMBAccount(t *testing.T) {
-	m := manager{platform: "darwin", run: func(ctx context.Context, file string, args ...string) ([]byte, error) {
-		if file != macFirewall || args[0] != "--getglobalstate" {
-			t.Fatalf("app mode invoked SMB setup: %s %v", file, args)
-		}
-		return []byte("Firewall is disabled. (State = 0)"), nil
-	}}
-	if err := m.ensure(context.Background(), Config{Transport: "app", Executable: "/Applications/Bangumi Today/bt_lan"}, true, nil); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestMacFirewallAndGuestAccess(t *testing.T) {
 	cfg := Config{Directory: "/Users/me/Anime", ShareName: "Anime", Mode: "ro", Executable: "/Applications/Bangumi Today/bt_lan"}
 	m := manager{run: func(ctx context.Context, file string, args ...string) ([]byte, error) {

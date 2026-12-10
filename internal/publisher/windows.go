@@ -121,8 +121,5 @@ try {
 	if !state.Ready {
 		return errors.New("SMB 共享或防火墙配置未生效，未开始发布")
 	}
-	if cfg.Transport == "app" {
-		return nil
-	}
 	return m.probe(ctx)
 }

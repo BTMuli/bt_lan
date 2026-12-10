@@ -9,9 +9,6 @@ try {
         @{ Name='BangumiToday-LAN-SMB'; Protocol=6; Port='445'; Program='System' },
         @{ Name='BangumiToday-LAN-Discovery'; Protocol=17; Port=[string]$request.port; Program=$request.executable }
     )
-    if ($request.transport -eq 'app') {
-        $rules[0] = @{ Name='BangumiToday-LAN-App'; Protocol=6; Port=[string]$request.apiPort; Program=$request.executable }
-    }
     function Get-Share {
         $shares = @(Get-SmbShare | Where-Object { $_.Name -eq $request.shareName })
         if ($shares.Count -gt 1) { throw 'Multiple SMB shares use this name.' }
@@ -52,10 +49,6 @@ try {
         return $true
     }
     function Get-State {
-        if ($request.transport -eq 'app') {
-            $profiles = @(Get-NetConnectionProfile | Where-Object { $_.NetworkCategory -in @('Private','DomainAuthenticated') })
-            return @{account=$request.account; ready=($profiles.Count -gt 0 -and (Test-Firewall))}
-        }
         $share = Get-Share
         $server = Get-SmbServerConfiguration
         $running = (Get-Service LanmanServer).Status -eq 'Running'
@@ -65,14 +58,11 @@ try {
     if ($request.configure) {
         $null = Get-Process -Id $request.parentPID -ErrorAction Stop
         # 同名冲突在任何修改前处理；不重定向共享，不修改其他账户或 NTFS 权限。
-        if ($request.transport -ne 'app') {
-            $share = Get-Share
-            $null = Test-Access $share
-        }
+        $share = Get-Share
+        $null = Test-Access $share
         if (-not @(Get-NetConnectionProfile | Where-Object { $_.NetworkCategory -in @('Private','DomainAuthenticated') }).Count) {
             throw 'Set the trusted network to Private before sharing. Public network settings were not changed.'
         }
-        if ($request.transport -ne 'app') {
         if (-not (Get-SmbServerConfiguration).EnableSMB2Protocol) {
             Set-SmbServerConfiguration -EnableSMB2Protocol $true -Force
         }
@@ -88,7 +78,6 @@ try {
             $existing = @(Get-SmbShareAccess -InputObject $share | Where-Object { $_.AccountName -ieq $request.account -and $_.AccessControlType -eq 'Allow' })
             if ($existing.Count) { Revoke-SmbShareAccess -InputObject $share -AccountName $request.account -Force | Out-Null }
             Grant-SmbShareAccess -InputObject $share -AccountName $request.account -AccessRight $right -Force | Out-Null
-        }
         }
         if (-not (Test-Firewall)) {
             foreach ($rule in $rules) {

@@ -20,21 +20,18 @@ import (
 
 const (
 	DefaultPort = 45839
-	protocol    = "bt_lan/2"
+	protocol    = "bt_lan/3"
 	packetSize  = 1024
 	maxPeers    = 64
 )
 
 // Advertisement 仅包含可公开给同一局域网的共享信息，不携带路径或凭据。
 type Advertisement struct {
-	DeviceID    string `json:"deviceId"`
-	DeviceName  string `json:"deviceName"`
-	ShareID     string `json:"shareId"`
-	ShareName   string `json:"shareName"`
-	Mode        string `json:"mode"`
-	Transport   string `json:"transport"`
-	APIPort     int    `json:"apiPort"`
-	Fingerprint string `json:"fingerprint"`
+	DeviceID   string `json:"deviceId"`
+	DeviceName string `json:"deviceName"`
+	ShareID    string `json:"shareId"`
+	ShareName  string `json:"shareName"`
+	Mode       string `json:"mode"`
 }
 
 // Peer 是待用户确认的发现结果；地址取自 UDP 来源，不能作为认证依据。
@@ -52,19 +49,6 @@ type envelope struct {
 
 // Valid 检查发布信息的长度、名称、ID 和读写提示。
 func (a Advertisement) Valid() bool {
-	if a.Transport != "smb" && a.Transport != "app" {
-		return false
-	}
-	if a.Transport == "app" {
-		if a.APIPort < 1 || a.APIPort > 65535 || len(a.Fingerprint) != 64 || a.Fingerprint != strings.ToLower(a.Fingerprint) {
-			return false
-		}
-		if _, err := hex.DecodeString(a.Fingerprint); err != nil {
-			return false
-		}
-	} else if a.APIPort != 0 || a.Fingerprint != "" {
-		return false
-	}
 	return validID(a.DeviceID) && validName(a.DeviceName) &&
 		validID(a.ShareID) && validName(a.ShareName) &&
 		a.ShareName != "." && a.ShareName != ".." &&

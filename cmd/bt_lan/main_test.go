@@ -18,6 +18,8 @@ func TestCLIValidation(t *testing.T) {
 		{"discover", "--host", "8.8.8.8"},
 		{"discover", "--port", "0"},
 		{"discover", "--timeout", "10s"},
+		{"connect", "--host", "127.0.0.1"},
+		{"serve", "--transport", "app"},
 		{"serve", "--directory", "relative", "--share", "Anime"},
 	} {
 		if err := run(context.Background(), args, nil, &out, &out); err == nil {
@@ -39,7 +41,7 @@ func TestServeStopsWhenParentClosesStdin(t *testing.T) {
 	defer cancel()
 	var out readyWriter
 	out.ready = func() { _ = shutdown.Close() }
-	err = runWithSetup(ctx, []string{"serve", "--transport", "smb", "--listen", "127.0.0.1", "--port", port, "--directory", t.TempDir(), "--share", "Anime", "--parent-stdin"}, input, &out, &out,
+	err = runWithSetup(ctx, []string{"serve", "--listen", "127.0.0.1", "--port", port, "--directory", t.TempDir(), "--share", "Anime", "--parent-stdin"}, input, &out, &out,
 		func(context.Context, publisher.Config, bool, func(string)) error { return nil })
 	if err != nil || !bytes.Contains(out.Bytes(), []byte("ready")) || ctx.Err() != nil {
 		t.Fatalf("expected prompt shutdown: output=%s err=%v context=%v", out.String(), err, ctx.Err())

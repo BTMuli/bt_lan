@@ -12,7 +12,7 @@ import (
 )
 
 func sample() Advertisement {
-	return Advertisement{DeviceID: strings.Repeat("a", 32), DeviceName: "客厅电脑", ShareID: strings.Repeat("b", 32), ShareName: "番剧目录", Mode: "ro", Transport: "smb"}
+	return Advertisement{DeviceID: strings.Repeat("a", 32), DeviceName: "客厅电脑", ShareID: strings.Repeat("b", 32), ShareName: "番剧目录", Mode: "ro"}
 }
 
 func TestLoopbackDiscovery(t *testing.T) {
@@ -65,5 +65,12 @@ func TestPacketValidation(t *testing.T) {
 		if _, ok := decodePacket(packet); ok {
 			t.Errorf("accepted invalid share name %q", name)
 		}
+	}
+}
+
+func TestRejectLegacyApplicationDiscovery(t *testing.T) {
+	data := []byte("{\"protocol\":\"bt_lan/2\",\"kind\":\"share\",\"request\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"share\":{\"deviceId\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"deviceName\":\"sender\",\"shareId\":\"cccccccccccccccccccccccccccccccc\",\"shareName\":\"Anime\",\"mode\":\"rw\",\"transport\":\"app\",\"apiPort\":45840}}")
+	if _, valid := decodePacket(data); valid {
+		t.Fatal("legacy application share must not be interpreted as SMB")
 	}
 }
