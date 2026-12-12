@@ -42,13 +42,23 @@ type setupPublisher func(context.Context, publisher.Config, bool, func(string)) 
 
 func runWithSetup(ctx context.Context, args []string, in io.Reader, out, diagnostics io.Writer, setup setupPublisher) error {
 	if len(args) == 0 {
-		return errors.New("usage: bt_lan serve|discover|invite|redeem|login [options]")
+		return errors.New("usage: bt_lan serve|share-status|close-share|discover|invite|redeem|login [options]")
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	fs.SetOutput(diagnostics)
 	port := fs.Int("port", discovery.DefaultPort, "LAN discovery UDP port")
 	var execute func() error
 	switch args[0] {
+	case "share-status", "close-share":
+		dir := fs.String("directory", "", "absolute local directory of the SMB share")
+		share := fs.String("share", "", "system SMB share name")
+		execute = func() error {
+			shared, err := publisher.SystemShare(ctx, *dir, *share, args[0] == "close-share")
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(out).Encode(map[string]bool{"shared": shared})
+		}
 	case "serve":
 		host, _ := os.Hostname()
 		name := fs.String("name", host, "friendly name shown on the LAN")
@@ -227,7 +237,7 @@ func runWithSetup(ctx context.Context, args []string, in io.Reader, out, diagnos
 			return json.NewEncoder(out).Encode(peers)
 		}
 	default:
-		return fmt.Errorf("unknown command %q; expected serve, discover, invite, redeem or login", args[0])
+		return fmt.Errorf("unknown command %q; expected serve, share-status, close-share, discover, invite, redeem or login", args[0])
 	}
 	if err := fs.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

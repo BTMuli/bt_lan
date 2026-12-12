@@ -23,7 +23,7 @@ type macShare struct {
 	Guest    *int   `json:"smb_guest_access"`
 }
 type macState struct {
-	record        string
+	shareState
 	shareReady    bool
 	firewallReady bool
 }
@@ -32,6 +32,9 @@ func selectMacShare(data []byte, cfg Config) (macState, error) {
 	var shares map[string]macShare
 	if err := json.Unmarshal(data, &shares); err != nil {
 		return macState{}, fmt.Errorf("无法解析 macOS SMB 共享：%w", err)
+	}
+	if shares == nil {
+		return macState{}, errors.New("macOS 未返回共享列表")
 	}
 	state := macState{}
 	for record, s := range shares {
@@ -45,25 +48,33 @@ func selectMacShare(data []byte, cfg Config) (macState, error) {
 		if filepath.Clean(s.Path) != filepath.Clean(cfg.Directory) {
 			return state, errors.New("此 SMB 共享名已用于其他目录，请修改共享名")
 		}
-		if s.Shared == nil || s.ReadOnly == nil || s.Guest == nil {
+		if record == "" || s.Shared == nil || (*s.Shared != 0 && *s.Shared != 1) {
 			return state, errors.New("macOS 未返回完整的 SMB 共享状态")
 		}
 		state.record = record
-		state.shareReady = *s.Shared == 1 && *s.Guest == 0 && (*s.ReadOnly == 0) == (cfg.Mode == "rw")
+		state.shared = *s.Shared == 1
+		if state.shared && (s.ReadOnly == nil || s.Guest == nil) {
+			return state, errors.New("macOS 未返回完整的 SMB 共享状态")
+		}
+		state.shareReady = state.shared && *s.Guest == 0 && (*s.ReadOnly == 0) == (cfg.Mode == "rw")
 	}
 	return state, nil
 }
 
-func (m manager) inspectMac(ctx context.Context, cfg Config) (macState, error) {
+func (m manager) macShareState(ctx context.Context, cfg Config) (macState, error) {
 	data, err := m.run(ctx, "/usr/sbin/sharing", "-l", "-f", "json")
 	if err != nil {
 		return macState{}, err
 	}
-	state, err := selectMacShare(data, cfg)
+	return selectMacShare(data, cfg)
+}
+
+func (m manager) inspectMac(ctx context.Context, cfg Config) (macState, error) {
+	state, err := m.macShareState(ctx, cfg)
 	if err != nil {
 		return state, err
 	}
-	data, err = m.run(ctx, macFirewall, "--getglobalstate")
+	data, err := m.run(ctx, macFirewall, "--getglobalstate")
 	if err != nil {
 		return state, err
 	}

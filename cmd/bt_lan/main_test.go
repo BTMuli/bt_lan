@@ -21,6 +21,8 @@ func TestCLIValidation(t *testing.T) {
 		{"connect", "--host", "127.0.0.1"},
 		{"serve", "--transport", "app"},
 		{"serve", "--directory", "relative", "--share", "Anime"},
+		{"close-share", "--directory", "relative", "--share", "Anime"},
+		{"share-status", "--directory", t.TempDir(), "--share", "A/B"},
 	} {
 		if err := run(context.Background(), args, nil, &out, &out); err == nil {
 			t.Errorf("accepted invalid CLI arguments %q", args)

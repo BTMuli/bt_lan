@@ -24,6 +24,16 @@ try {
             return $shares[0]
         }
     }
+    if ($request.action -eq 'status') {
+        @{shared=($null -ne (Get-Share))} | ConvertTo-Json -Compress
+        exit 0
+    }
+    if ($request.action -eq 'close') {
+        $null = Get-Process -Id $request.parentPID -ErrorAction Stop
+        $share = Get-Share
+        if ($share) { Remove-SmbShare -InputObject $share -Force }
+        exit 0
+    }
     function Test-Access($share) {
         if (-not $share) { return $false }
         $access = @(Get-SmbShareAccess -InputObject $share)
@@ -68,7 +78,7 @@ try {
         $profiles = @(Get-NetConnectionProfile | Where-Object { $_.NetworkCategory -in @('Private','DomainAuthenticated') })
         return @{ account=$request.account; ready=($profiles.Count -gt 0 -and $running -and $server.EnableSMB2Protocol -and (Test-Access $share) -and -not @(Get-ManagedWrites $share).Count -and (Test-Firewall)) }
     }
-    if ($request.configure) {
+    if ($request.action -eq 'configure') {
         $null = Get-Process -Id $request.parentPID -ErrorAction Stop
         # 同名冲突在任何修改前处理；不重定向共享，不修改其他账户或 NTFS 权限。
         $share = Get-Share
@@ -106,11 +116,11 @@ try {
         }
     }
     $state = Get-State
-    if ($request.configure -and -not $state.ready) { throw 'SMB or firewall verification failed; completed system settings are retained for retry.' }
-    if ($request.configure) { [IO.File]::WriteAllText($request.report, '{"ok":true}'); exit 0 }
+    if ($request.report -and -not $state.ready) { throw 'SMB or firewall verification failed; completed system settings are retained for retry.' }
+    if ($request.report) { [IO.File]::WriteAllText($request.report, '{"ok":true}'); exit 0 }
     $state | ConvertTo-Json -Compress
 } catch {
     $errorResult = @{error=$_.Exception.Message} | ConvertTo-Json -Compress
-    if ($request.configure) { [IO.File]::WriteAllText($request.report, $errorResult); exit 1 }
+    if ($request.report) { [IO.File]::WriteAllText($request.report, $errorResult); exit 1 }
     Write-Output $errorResult
 }

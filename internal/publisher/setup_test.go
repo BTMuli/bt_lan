@@ -201,7 +201,7 @@ func TestMacFirewallAndGuestAccess(t *testing.T) {
 
 func TestWindowsConfigurationIsDataNotCode(t *testing.T) {
 	cfg := testConfig()
-	script := windowsPayload(cfg, true, `C:\temp\result.json`)
+	script := windowsPayload(cfg, "configure", `C:\temp\result.json`)
 	if strings.Contains(script, cfg.Directory) || strings.Contains(script, cfg.ShareName) {
 		t.Fatal("unescaped user input in PowerShell source")
 	}
@@ -228,6 +228,72 @@ func TestWindowsReadOnlyInspection(t *testing.T) {
 	}
 	if state.Ready || state.Account == "" {
 		t.Fatalf("unconfigured directory was accepted: %+v", state)
+	}
+	shared, err := SystemShare(context.Background(), t.TempDir(), "BangumiToday-Unconfigured-Regression-Check", false)
+	if err != nil || shared {
+		t.Fatalf("unexpected share status: %v %v", shared, err)
+	}
+}
+
+func TestCloseShareRejectsUnknownOrConflictingTarget(t *testing.T) {
+	for _, tc := range []struct{ platform, result string }{
+		{"windows", `{"error":"The share name belongs to another directory."}`},
+		{"windows", `{}`},
+		{"darwin", `{"record":{"path":"/Other","smb_name":"Anime","smb_shared":1}}`},
+		{"darwin", `null`},
+	} {
+		calls := 0
+		m := manager{platform: tc.platform, run: func(context.Context, string, ...string) ([]byte, error) {
+			calls++
+			return []byte(tc.result), nil
+		}}
+		cfg := Config{Directory: "/Users/me/Anime", ShareName: "Anime"}
+		if _, err := m.systemShare(context.Background(), cfg, true); err == nil || calls != 1 {
+			t.Fatalf("expected refusal before elevation: %s calls=%d err=%v", tc.result, calls, err)
+		}
+	}
+}
+
+func TestCloseSystemShare(t *testing.T) {
+	for _, platform := range []string{"windows", "darwin"} {
+		t.Run(platform, func(t *testing.T) {
+			cfg := Config{Directory: "/Users/me/Anime", ShareName: "Anime"}
+			shared, refuse := true, true
+			changes := 0
+			m := manager{platform: platform, run: func(ctx context.Context, file string, args ...string) ([]byte, error) {
+				switch {
+				case file == "/usr/sbin/sharing":
+					if shared {
+						return []byte(`{"media record":{"path":"/Users/me/Anime","smb_name":"Anime","smb_shared":1,"smb_guest_access":1,"smb_read_only":0}}`), nil
+					}
+					return []byte(`{"media record":{"path":"/Users/me/Anime","smb_name":"Anime","smb_shared":0}}`), nil
+				case file == "/usr/bin/osascript":
+					if !strings.Contains(args[1], "sharing -e 'media record' -s 000") {
+						t.Fatalf("wrong record: %v", args)
+					}
+				case args[len(args)-2] == "-EncodedCommand":
+					return json.Marshal(map[string]bool{"shared": shared})
+				case !strings.Contains(decodeCommand(t, args), "-Verb RunAs"):
+					t.Fatal("missing elevation")
+				}
+				changes++
+				shared = refuse
+				return nil, nil
+			}}
+			ctx := context.Background()
+			if on, err := m.systemShare(ctx, cfg, false); !on || err != nil || changes != 0 {
+				t.Fatalf("read-only status: %v %v", on, err)
+			}
+			if _, err := m.systemShare(ctx, cfg, true); err == nil {
+				t.Fatal("reported success despite export remaining open")
+			}
+			refuse = false
+			for i := 0; i < 2; i++ {
+				if on, err := m.systemShare(ctx, cfg, true); on || err != nil || changes != 2 {
+					t.Fatalf("close should be idempotent: %v %v changes=%d", on, err, changes)
+				}
+			}
+		})
 	}
 }
 
@@ -272,7 +338,7 @@ func TestWindowsPowerShellSyntax(t *testing.T) {
 		t.Skip("Windows PowerShell unavailable")
 	}
 	cfg := testConfig()
-	script := windowsPayload(cfg, true, filepath.Join(t.TempDir(), "result.json"))
+	script := windowsPayload(cfg, "configure", filepath.Join(t.TempDir(), "result.json"))
 	// Parse, never execute, the elevated setup script.
 	quoted := strings.ReplaceAll(script, "'", "''")
 	parse := "$tokens=$null; $errors=$null; $null=[Management.Automation.Language.Parser]::ParseInput('" + quoted + "',[ref]$tokens,[ref]$errors); if($errors.Count){$errors | Out-String | Write-Error; exit 1}"
